@@ -59,6 +59,7 @@ class Settings(BaseSettings):
         alias="OLLAMA_AVAILABLE_MODELS",
     )
     ollama_request_timeout_seconds: int = Field(default=120, alias="OLLAMA_REQUEST_TIMEOUT_SECONDS")
+    ollama_keep_alive: str = Field(default="30m", alias="OLLAMA_KEEP_ALIVE")
 
     # ---------------- Uploads ----------------
     upload_dir: str = Field(default="./app/uploads", alias="UPLOAD_DIR")

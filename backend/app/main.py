@@ -5,6 +5,7 @@ Run locally with:
     uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 """
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -14,6 +15,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
+from app.agents.orchestrator import warm_up
 from app.api.v1.router import api_router
 from app.config import get_settings
 from app.database import close_mongo_connection, connect_to_mongo
@@ -31,7 +33,9 @@ limiter = Limiter(key_func=get_remote_address, default_limits=[f"{settings.rate_
 async def lifespan(app: FastAPI):
     logger.info("app.starting", app_name=settings.app_name, env=settings.app_env)
     await connect_to_mongo()
+    warm_up_task = asyncio.create_task(warm_up(settings.ollama_default_model))
     yield
+    warm_up_task.cancel()
     await close_mongo_connection()
     logger.info("app.shutdown_complete")
 

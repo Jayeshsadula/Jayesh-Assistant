@@ -3,25 +3,26 @@ AI Orchestrator built with LangGraph.
 
 Graph flow:
 
-    START -> retrieve_memory -> retrieve_documents -> decide_tools -> build_context -> END
+    START -> retrieve_memory -> retrieve_documents -> build_context -> END
 
-The graph's job is to assemble the final list of chat messages (system + tool
-results + history + user turn) that gets handed to Ollama for the actual
-(streamed) generation. Streaming itself happens in the chat endpoint using
-OllamaClient.stream_chat, using the messages this graph produces — LangGraph
-nodes here are non-streaming by design, since they represent discrete
-retrieval/decision steps, not token generation.
+The graph assembles the list of chat messages. `stream_reply` then gives that list
+to Ollama and streams the answer, running tools when the model asks for them.
+
+Choosing a tool and answering happen in the same call on purpose. Asking the model
+first, and then again for the answer, made it write every reply twice. On a laptop
+without a graphics card that is minutes of waiting before the first word.
 """
 
-from typing import List, Optional, TypedDict
+from typing import AsyncGenerator, List, Optional, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
 from app.llm.ollama_client import get_ollama_client
 from app.memory.memory_service import MemoryService
-from app.prompts.system_prompts import build_system_prompt
+from app.prompts.system_prompts import SYSTEM_PROMPT, build_user_prompt
 from app.rag.ingestion_service import IngestionService
 from app.tools.registry import get_tool_registry
+from app.utils.exceptions import UpstreamServiceError
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -31,7 +32,6 @@ MAX_TOOL_ROUNDS = 3
 
 class OrchestratorState(TypedDict, total=False):
     user_id: str
-    model: str
     user_message: str
     history: List[dict]              # prior turns as {"role", "content"}
     use_memory: bool
@@ -40,7 +40,6 @@ class OrchestratorState(TypedDict, total=False):
 
     memory_snippets: List[str]
     document_snippets: List[str]
-    tool_messages: List[dict]        # tool-role messages appended after tool execution
     final_messages: List[dict]       # the fully assembled message list ready for generation
 
 
@@ -73,58 +72,17 @@ async def _retrieve_documents(state: OrchestratorState) -> OrchestratorState:
     return state
 
 
-async def _decide_and_run_tools(state: OrchestratorState) -> OrchestratorState:
-    """Give the model a chance to call tools before generating the final answer.
-
-    Uses a non-streaming decision call with function-calling. If the model
-    requests a tool, we execute it and loop (bounded by MAX_TOOL_ROUNDS),
-    feeding the tool result back in as a `tool` role message.
-    """
-    registry = get_tool_registry()
-    ollama = get_ollama_client()
-
-    working_messages = list(state.get("history", [])) + [
-        {"role": "user", "content": state["user_message"]}
-    ]
-    tool_messages: List[dict] = []
-
-    for _ in range(MAX_TOOL_ROUNDS):
-        response = await ollama.chat(
-            model=state["model"],
-            messages=working_messages + tool_messages,
-            tools=registry.function_definitions(),
-        )
-
-        tool_calls = response.get("tool_calls") or []
-        if not tool_calls:
-            break
-
-        for call in tool_calls:
-            function = call.get("function", {})
-            name = function.get("name")
-            arguments = function.get("arguments", {}) or {}
-            logger.info("orchestrator.tool_call", tool=name, arguments=arguments)
-            result = await registry.invoke(name, arguments)
-            tool_messages.append(
-                {"role": "tool", "content": result, "name": name}
-            )
-
-    state["tool_messages"] = tool_messages
-    return state
-
-
 def _build_context(state: OrchestratorState) -> OrchestratorState:
-    system_prompt = build_system_prompt(
+    user_prompt = build_user_prompt(
+        state["user_message"],
         memory_snippets=state.get("memory_snippets"),
         document_snippets=state.get("document_snippets"),
     )
-
-    messages: List[dict] = [{"role": "system", "content": system_prompt}]
-    messages.extend(state.get("history", []))
-    messages.extend(state.get("tool_messages", []))
-    messages.append({"role": "user", "content": state["user_message"]})
-
-    state["final_messages"] = messages
+    state["final_messages"] = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        *state.get("history", []),
+        {"role": "user", "content": user_prompt},
+    ]
     return state
 
 
@@ -133,13 +91,11 @@ def _build_graph():
 
     graph.add_node("retrieve_memory", _retrieve_memory)
     graph.add_node("retrieve_documents", _retrieve_documents)
-    graph.add_node("decide_and_run_tools", _decide_and_run_tools)
     graph.add_node("build_context", _build_context)
 
     graph.add_edge(START, "retrieve_memory")
     graph.add_edge("retrieve_memory", "retrieve_documents")
-    graph.add_edge("retrieve_documents", "decide_and_run_tools")
-    graph.add_edge("decide_and_run_tools", "build_context")
+    graph.add_edge("retrieve_documents", "build_context")
     graph.add_edge("build_context", END)
 
     return graph.compile()
@@ -157,19 +113,17 @@ def get_orchestrator_graph():
 
 async def build_generation_messages(
     user_id: str,
-    model: str,
     user_message: str,
     history: List[dict],
     use_memory: bool = True,
     use_rag: bool = True,
     document_ids: Optional[List[str]] = None,
 ) -> List[dict]:
-    """Run the orchestrator graph and return the message list ready for streaming generation."""
+    """Run the orchestrator graph and return the message list ready for `stream_reply`."""
     graph = get_orchestrator_graph()
 
     initial_state: OrchestratorState = {
         "user_id": user_id,
-        "model": model,
         "user_message": user_message,
         "history": history,
         "use_memory": use_memory,
@@ -179,3 +133,48 @@ async def build_generation_messages(
 
     final_state = await graph.ainvoke(initial_state)
     return final_state["final_messages"]
+
+
+async def stream_reply(model: str, messages: List[dict]) -> AsyncGenerator[str, None]:
+    """Stream the model's answer, running any tools it asks for on the way."""
+    registry = get_tool_registry()
+    ollama = get_ollama_client()
+    messages = list(messages)
+
+    for tool_round in range(MAX_TOOL_ROUNDS + 1):
+        # After the last round the model is offered no tools, so it has to answer.
+        tools = registry.function_definitions() if tool_round < MAX_TOOL_ROUNDS else None
+        text = ""
+        tool_calls: List[dict] = []
+
+        async for part in ollama.stream_chat(model=model, messages=messages, tools=tools):
+            tool_calls += part.get("tool_calls") or []
+            if part.get("content"):
+                text += part["content"]
+                yield part["content"]
+
+        if not tool_calls:
+            return
+
+        messages.append({"role": "assistant", "content": text, "tool_calls": tool_calls})
+        for call in tool_calls:
+            function = call.get("function", {})
+            name = function.get("name")
+            arguments = function.get("arguments") or {}
+            logger.info("orchestrator.tool_call", tool=name, arguments=arguments)
+            result = await registry.invoke(name, arguments)
+            messages.append({"role": "tool", "content": result, "tool_name": name})
+
+
+async def warm_up(model: str) -> None:
+    """Load the model and let it read the fixed instructions, so the first message is not slow."""
+    try:
+        await get_ollama_client().chat(
+            model=model,
+            messages=[{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": "hi"}],
+            tools=get_tool_registry().function_definitions(),
+            max_tokens=1,
+        )
+        logger.info("orchestrator.warmed_up", model=model)
+    except UpstreamServiceError:
+        pass  # already logged; Ollama may simply not be running yet

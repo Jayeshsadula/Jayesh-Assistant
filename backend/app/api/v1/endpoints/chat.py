@@ -6,16 +6,15 @@ POST /chat        -> non-streaming, returns the full assistant message (used by
 POST /chat/stream  -> SSE streaming, token-by-token, used by the React frontend.
 
 Both endpoints share the same orchestration path: persist the user's message,
-run the LangGraph orchestrator to assemble context (memory + RAG + tools),
-then generate a response with Ollama, persist it, and return/stream it.
+run the LangGraph orchestrator to assemble context (memory + RAG), then generate
+a response with Ollama and its tools, persist it, and return/stream it.
 """
 
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
-from app.agents.orchestrator import build_generation_messages
+from app.agents.orchestrator import build_generation_messages, stream_reply
 from app.authentication.dependencies import CurrentUser
-from app.llm.ollama_client import get_ollama_client
 from app.schemas.common import MessageRole
 from app.schemas.conversation import ChatRequest, ChatResponse, MessagePublic
 from app.schemas.user import UserInDB
@@ -63,7 +62,6 @@ async def chat(payload: ChatRequest, current_user: UserInDB = CurrentUser) -> Ch
 
     messages = await build_generation_messages(
         user_id=current_user.uid,
-        model=payload.model,
         user_message=payload.message,
         history=history,
         use_memory=payload.use_memory,
@@ -71,9 +69,8 @@ async def chat(payload: ChatRequest, current_user: UserInDB = CurrentUser) -> Ch
         document_ids=payload.document_ids,
     )
 
-    ollama = get_ollama_client()
     full_text_parts = []
-    async for token in ollama.stream_chat(model=payload.model, messages=messages):
+    async for token in stream_reply(model=payload.model, messages=messages):
         full_text_parts.append(token)
     full_text = "".join(full_text_parts)
 
@@ -101,7 +98,6 @@ async def chat_stream(payload: ChatRequest, current_user: UserInDB = CurrentUser
 
     messages = await build_generation_messages(
         user_id=current_user.uid,
-        model=payload.model,
         user_message=payload.message,
         history=history,
         use_memory=payload.use_memory,
@@ -109,8 +105,7 @@ async def chat_stream(payload: ChatRequest, current_user: UserInDB = CurrentUser
         document_ids=payload.document_ids,
     )
 
-    ollama = get_ollama_client()
-    token_generator = ollama.stream_chat(model=payload.model, messages=messages)
+    token_generator = stream_reply(model=payload.model, messages=messages)
 
     async def event_stream():
         collected: list[str] = []

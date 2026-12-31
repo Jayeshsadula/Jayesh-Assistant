@@ -7,6 +7,7 @@ than calling `httpx` directly, so retry/timeout/error-handling behavior
 stays consistent.
 """
 
+import json
 from typing import AsyncGenerator, List
 
 import httpx
@@ -25,6 +26,7 @@ class OllamaClient:
         self._base_url = settings.ollama_base_url.rstrip("/")
         self._timeout = settings.ollama_request_timeout_seconds
         self._embedding_model = settings.ollama_embedding_model
+        self._keep_alive = settings.ollama_keep_alive
 
     @retry(
         reraise=True,
@@ -48,15 +50,23 @@ class OllamaClient:
         self,
         model: str,
         messages: List[dict],
+        tools: List[dict] | None = None,
         temperature: float = 0.7,
-    ) -> AsyncGenerator[str, None]:
-        """Yield response tokens as they arrive from Ollama's /api/chat endpoint."""
-        payload = {
+    ) -> AsyncGenerator[dict, None]:
+        """Yield each piece of the reply as it arrives from Ollama's /api/chat endpoint.
+
+        A piece is a `message` dict with a few characters of `content`, or with
+        `tool_calls` if the model decided to use a tool.
+        """
+        payload: dict = {
             "model": model,
             "messages": messages,
             "stream": True,
+            "keep_alive": self._keep_alive,
             "options": {"temperature": temperature},
         }
+        if tools:
+            payload["tools"] = tools
 
         try:
             async with httpx.AsyncClient(base_url=self._base_url, timeout=self._timeout) as client:
@@ -65,12 +75,8 @@ class OllamaClient:
                     async for line in response.aiter_lines():
                         if not line:
                             continue
-                        import json as _json
-
-                        chunk = _json.loads(line)
-                        token = chunk.get("message", {}).get("content", "")
-                        if token:
-                            yield token
+                        chunk = json.loads(line)
+                        yield chunk.get("message", {})
                         if chunk.get("done"):
                             break
         except httpx.HTTPError as exc:
@@ -85,6 +91,7 @@ class OllamaClient:
         messages: List[dict],
         tools: List[dict] | None = None,
         temperature: float = 0.3,
+        max_tokens: int | None = None,
     ) -> dict:
         """Non-streaming chat completion, optionally with function/tool-calling.
 
@@ -95,10 +102,13 @@ class OllamaClient:
             "model": model,
             "messages": messages,
             "stream": False,
+            "keep_alive": self._keep_alive,
             "options": {"temperature": temperature},
         }
         if tools:
             payload["tools"] = tools
+        if max_tokens:
+            payload["options"]["num_predict"] = max_tokens
 
         async with httpx.AsyncClient(base_url=self._base_url, timeout=self._timeout) as client:
             try:
@@ -114,7 +124,7 @@ class OllamaClient:
             return data.get("message", {})
 
     async def embed(self, text: str) -> List[float]:
-        payload = {"model": self._embedding_model, "prompt": text}
+        payload = {"model": self._embedding_model, "prompt": text, "keep_alive": self._keep_alive}
         async with httpx.AsyncClient(base_url=self._base_url, timeout=self._timeout) as client:
             try:
                 resp = await client.post("/api/embeddings", json=payload)
