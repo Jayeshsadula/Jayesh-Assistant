@@ -2,6 +2,7 @@
 
 from typing import Dict, List
 
+from app.config import get_settings
 from app.tools.base import BaseTool
 from app.tools.calculator_tool import CalculatorTool
 from app.tools.document_reader_tool import DocumentReaderTool
@@ -10,21 +11,23 @@ from app.tools.folder_explorer_tool import FolderExplorerTool
 from app.tools.git_reader_tool import GitReaderTool
 from app.tools.python_execution_tool import PythonExecutionTool
 from app.tools.terminal_tool import TerminalTool
+from app.utils.exceptions import AppError
 
 
 class ToolRegistry:
     def __init__(self) -> None:
-        self._tools: Dict[str, BaseTool] = {}
-        for tool in (
+        tools: List[BaseTool] = [
             CalculatorTool(),
-            PythonExecutionTool(),
             FileSearchTool(),
             DocumentReaderTool(),
             FolderExplorerTool(),
             GitReaderTool(),
             TerminalTool(),
-        ):
-            self._tools[tool.name] = tool
+        ]
+        # Runs code written by the model, so it has to be switched on deliberately.
+        if get_settings().python_tool_enabled:
+            tools.append(PythonExecutionTool())
+        self._tools: Dict[str, BaseTool] = {tool.name: tool for tool in tools}
 
     def get(self, name: str) -> BaseTool | None:
         return self._tools.get(name)
@@ -43,6 +46,9 @@ class ToolRegistry:
             return await tool.run(**arguments)
         except TypeError as exc:
             return f"Error: invalid arguments for tool '{name}': {exc}"
+        except AppError as exc:
+            # For example a path outside the upload folder. Tell the model; don't fail the chat.
+            return f"Error: {exc.message}"
 
 
 _registry: ToolRegistry | None = None

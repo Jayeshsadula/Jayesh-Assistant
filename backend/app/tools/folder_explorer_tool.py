@@ -5,7 +5,7 @@ from typing import Any, Dict
 
 from app.config import get_settings
 from app.tools.base import BaseTool
-from app.utils.exceptions import ForbiddenError
+from app.tools.paths import resolve_inside
 
 
 class FolderExplorerTool(BaseTool):
@@ -30,15 +30,9 @@ class FolderExplorerTool(BaseTool):
             "required": ["relative_path"],
         }
 
-    def _resolve_safe_path(self, relative_path: str) -> Path:
-        candidate = (self._root / relative_path).resolve()
-        if self._root not in candidate.parents and candidate != self._root:
-            raise ForbiddenError("Access outside the sandboxed directory is not allowed.")
-        return candidate
-
     async def run(self, relative_path: str) -> str:
         self._root.mkdir(parents=True, exist_ok=True)
-        target = self._resolve_safe_path(relative_path)
+        target = resolve_inside(self._root, relative_path)
 
         if not target.exists():
             return f"Path '{relative_path}' does not exist."

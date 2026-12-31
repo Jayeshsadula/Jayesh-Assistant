@@ -67,6 +67,10 @@ class Settings(BaseSettings):
         default=".pdf,.docx,.txt,.png,.jpg,.jpeg", alias="ALLOWED_UPLOAD_EXTENSIONS"
     )
 
+    # ---------------- Tools ----------------
+    # Lets the model run Python code in a Docker container. See python_execution_tool.py.
+    python_tool_enabled: bool = Field(default=False, alias="PYTHON_TOOL_ENABLED")
+
     # ---------------- Logging ----------------
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
     log_json: bool = Field(default=True, alias="LOG_JSON")
