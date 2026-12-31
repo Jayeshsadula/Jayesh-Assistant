@@ -21,6 +21,10 @@ from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
+# How far this computer's clock may differ from Google's. Without it, a clock that runs a few
+# seconds slow refuses every new sign-in as "used too early". Firebase allows 60 at most.
+CLOCK_SKEW_SECONDS = 60
+
 
 @dataclass(frozen=True)
 class FirebaseUser:
@@ -51,12 +55,15 @@ def verify_id_token(id_token: str) -> FirebaseUser:
         raise UnauthorizedError("Missing authentication token.")
 
     try:
-        decoded = firebase_auth.verify_id_token(id_token, check_revoked=True)
+        decoded = firebase_auth.verify_id_token(
+            id_token, check_revoked=True, clock_skew_seconds=CLOCK_SKEW_SECONDS
+        )
     except firebase_auth.RevokedIdTokenError as exc:
         raise UnauthorizedError("Token has been revoked. Please sign in again.") from exc
     except firebase_auth.ExpiredIdTokenError as exc:
         raise UnauthorizedError("Token has expired. Please sign in again.") from exc
     except firebase_auth.InvalidIdTokenError as exc:
+        logger.warning("firebase.invalid_token", error=str(exc)[:200])
         raise UnauthorizedError("Invalid authentication token.") from exc
     except FirebaseError as exc:
         logger.error("firebase.verify_failed", error=str(exc))
