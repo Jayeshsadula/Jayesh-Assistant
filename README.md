@@ -4,23 +4,24 @@
 
 JAYESH Assistant is a ChatGPT-like platform that runs entirely on your own
 infrastructure. No OpenAI, Anthropic, or Grok API calls — all inference runs
-through [Ollama](https://ollama.com) on models you control.
+through [Ollama](https://ollama.com) on models you control. Only sign-in uses an
+outside service, Firebase Authentication.
 
-This project runs **natively** — no Docker required. MongoDB, ChromaDB, and
-Ollama are installed and run directly on your machine.
+This project runs **natively**. MongoDB, ChromaDB, and Ollama are installed and
+run directly on your machine. Docker is only needed for the optional Python tool.
 
 ---
 
 ## Features
 
-- 💬 Multi-session chat with real-time token streaming (SSE)
-- 🧠 Long-term memory — the assistant recalls facts and preferences across conversations
-- 📄 Document intelligence (RAG) — upload PDF/DOCX/TXT and ask questions about them
-- 🛠️ Tool calling — calculator, sandboxed Python execution, file search, document reader,
-  folder explorer, git repository reader, sandboxed terminal
-- 🔀 Multi-model support — switch between Qwen, Llama, Mistral, Gemma, and DeepSeek
-- 🔐 Firebase Authentication with protected routes
-- 🎨 Modern, responsive UI with dark/light mode
+- Multi-session chat with real-time token streaming (SSE)
+- Long-term memory — the assistant recalls facts and preferences across conversations
+- Document intelligence (RAG) — upload PDF/DOCX/TXT and ask questions about them
+- Tool calling — calculator, file search, document reader, folder explorer, git repository
+  reader, read-only terminal, and an optional Python tool that is off by default
+- Multi-model support — switch between Qwen, Llama, Mistral, Gemma, and DeepSeek
+- Firebase Authentication with protected routes
+- Modern, responsive UI with dark/light mode
 
 ---
 
@@ -39,7 +40,7 @@ FastAPI Backend (localhost:8000)
 AI Orchestrator (LangGraph)
   │
   ├── Memory Manager  ──▶ MongoDB + ChromaDB (semantic recall)
-  ├── Tool Manager     ──▶ calculator, python exec, file/git/terminal tools
+  ├── Tool Manager     ──▶ calculator, file/git/terminal tools, optional Python
   └── RAG Engine       ──▶ ChromaDB (document chunks)
   │
   ▼
@@ -54,7 +55,7 @@ Streamed response ──▶ Frontend
 | Layer | Technology |
 |---|---|
 | Frontend | React 18, TypeScript, Vite, Zustand, React Router, Tailwind CSS, Framer Motion |
-| Backend | FastAPI, LangGraph, LangChain, Pydantic |
+| Backend | FastAPI, LangGraph, Pydantic |
 | AI runtime | Ollama (Qwen, Llama, Mistral, Gemma, DeepSeek) |
 | Database | MongoDB |
 | Vector store | ChromaDB |
@@ -139,8 +140,8 @@ chroma run --path ./chroma_data --port 8001
 3. Go to **Project Settings → General → Your apps** and register a web app to get
    your web config (API key, auth domain, etc.)
 4. Go to **Project Settings → Service Accounts** and click "Generate new private key"
-   — save the downloaded JSON file somewhere on your machine (you'll reference its
-   full path in the next step)
+   — save the downloaded JSON file in the project folder as
+   `firebase-service-account.json` (Git ignores that name)
 
 ### 4. Configure and run the backend
 
@@ -153,8 +154,10 @@ cp .env.example .env
 Edit `backend/.env`:
 - `JWT_SECRET_KEY` — any long random string
 - `FIREBASE_PROJECT_ID` — your Firebase project ID
-- `FIREBASE_CREDENTIALS_PATH` — the **full absolute path** to the service account
-  JSON you downloaded in step 3 (e.g. `C:\Users\you\path\to\firebase-service-account.json`)
+- `FIREBASE_CREDENTIALS_PATH` — already right if you saved the JSON file as in step 3;
+  otherwise the full path to it
+
+The other values already match a default local install.
 
 Then start it:
 ```bash
@@ -185,6 +188,20 @@ Visit **http://localhost:5173**
 
 ---
 
+## Optional: the Python tool
+
+By default the assistant cannot run code. To let it run short Python snippets:
+
+1. Install [Docker](https://docs.docker.com/get-started/get-docker/) and start it
+2. Run `docker pull python:3.12-slim`
+3. Set `PYTHON_TOOL_ENABLED=true` in `backend/.env` and restart the backend
+
+Each snippet runs in a new container with no network, no access to your files, and
+limits on time, memory and CPU. If Docker is not running, the tool says so and
+nothing runs on your machine.
+
+---
+
 ## What's running
 
 You'll have 3 terminal windows open:
@@ -202,8 +219,11 @@ for either.
 ```bash
 cd backend
 pip install -r requirements.txt --break-system-packages
-python3 -m pytest app/tests/ -v
+python -m pytest app/tests/ -v
 ```
+
+Use `python3` on macOS or Linux. The tests that start a real container are skipped
+unless Docker is running and has the `python:3.12-slim` image.
 
 ---
 
@@ -233,11 +253,14 @@ backend is running.
 
 - All chat/memory/document/settings endpoints require a valid Firebase ID
   token (`Authorization: Bearer <token>`), verified server-side.
-- The Python execution and terminal tools run in restricted subprocesses
-  with a strict allow-list, timeouts, and no shell metacharacters — they
-  cannot install packages, access the network, or escape the sandboxed
-  upload directory.
-- Rate limiting is applied per-IP via `slowapi`.
+- The file, folder, git and terminal tools can only read, and only inside the
+  upload folder. The terminal tool never starts a program, and the git tool
+  accepts a fixed list of read-only options. Only put git repositories you trust
+  in that folder.
+- The Python tool is off by default. When it is on, code runs only in a
+  locked-down Docker container, never directly on your machine.
+- These tools can see every file in the upload folder, not just those of the
+  person chatting, so only let people you trust sign in.
 - No secrets are hardcoded; everything is sourced from environment variables.
 - Never commit your `.env` files or your Firebase service account JSON.
 
@@ -249,20 +272,27 @@ backend is running.
 work in a terminal) and that `OLLAMA_BASE_URL` in `backend/.env` matches where it's
 listening (default `http://localhost:11434`).
 
+**Slow replies** — without a graphics card, a 7B model writes only a few words a
+second. The first message after starting, or after 30 quiet minutes, takes longest
+because the model has to load. Closing other large apps helps, because the model
+needs about 5 GB of free memory. `OLLAMA_KEEP_ALIVE` in `backend/.env` sets how long
+it stays loaded.
+
 **"Could not reach the vector store"** — make sure the `chroma run` process is
 still running in its terminal window.
 
 **MongoDB connection errors** — check that the MongoDB service is running:
 on Windows, look for "MongoDB Server" in `services.msc`.
 
-**Firebase `FileNotFoundError`** — double check `FIREBASE_CREDENTIALS_PATH` in
-`backend/.env` is an absolute path to a file that actually exists, not a relative
-path or a leftover placeholder value.
+**Signed in, but nothing loads ("Invalid authentication token")** — the computer's
+clock is more than a minute wrong. Turn on automatic date and time, then sign in again.
+
+**Firebase `FileNotFoundError`** — `FIREBASE_CREDENTIALS_PATH` in `backend/.env`
+points to a file that does not exist. A full path stops working when the project
+folder is moved.
 
 ---
 
 ## License
 
 This project is provided as-is for self-hosted, private use.
-#   J a y e s h - A s s i s t a n t  
- 

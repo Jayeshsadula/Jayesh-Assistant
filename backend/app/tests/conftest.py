@@ -8,9 +8,10 @@ values for anything not under test).
 """
 
 import os
+import tempfile
 
 os.environ.setdefault("JWT_SECRET_KEY", "test_secret_key_for_ci")
-os.environ.setdefault("FIREBASE_CREDENTIALS_PATH", "/tmp/fake_firebase_test.json")
+os.environ.setdefault("FIREBASE_CREDENTIALS_PATH", os.path.join(tempfile.gettempdir(), "fake_firebase_test.json"))
 os.environ.setdefault("FIREBASE_PROJECT_ID", "test-project")
 
 # Create a syntactically-valid (but non-functional) fake service account file,

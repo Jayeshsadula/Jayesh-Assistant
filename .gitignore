@@ -16,9 +16,10 @@ backend/.venv/
 backend/venv/
 backend/app/uploads/*
 !backend/app/uploads/.gitkeep
+# ChromaDB keeps text from documents and memories here
+chroma_data/
 backend/htmlcov/
 backend/.coverage
-backend/.env.example
 
 # ---------------- Frontend (Node) ----------------
 frontend/node_modules/
